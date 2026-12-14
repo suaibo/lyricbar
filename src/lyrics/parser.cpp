@@ -62,9 +62,70 @@ bool parseLrcTimestamp(std::string_view line, size_t& pos, int64_t& outMs) {
 
 bool isMetadataPlaceholder(std::wstring_view text) {
     if (text.empty()) return true;
-    // Filter out "//" placeholder translations common in NetEase/QQ
     if (text == L"//" || text == L"／" || text == L"-") return true;
     return false;
+}
+
+// Detects and strips trailing repeat shorthand like "(X4)", "(x2)", "(×3)", "（X4）", "[x2]", " x4"
+// Returns repeat count (>=2) if found, else 1.
+int stripTrailingRepeatTag(std::wstring& text) {
+    auto trimmed = util::trimWide(text);
+    if (trimmed.size() < 3) return 1;
+
+    auto isMultChar = [](wchar_t c) {
+        return c == L'x' || c == L'X' || c == L'×' || c == L'*';
+    };
+    auto isDigitW = [](wchar_t c) {
+        return c >= L'0' && c <= L'9';
+    };
+
+    // Case 1: Enclosed in (), （）, or []
+    wchar_t last = trimmed.back();
+    wchar_t openCh = 0;
+    if (last == L')') openCh = L'(';
+    else if (last == L'）') openCh = L'（';
+    else if (last == L']') openCh = L'[';
+
+    if (openCh != 0) {
+        auto openPos = trimmed.rfind(openCh);
+        if (openPos != std::wstring::npos && openPos > 0) {
+            std::wstring inner = util::trimWide(trimmed.substr(openPos + 1, trimmed.size() - openPos - 2));
+            int count = 0;
+            if (inner.size() >= 2 && isMultChar(inner.front())) {
+                std::wstring numPart = util::trimWide(inner.substr(1));
+                if (!numPart.empty() && std::all_of(numPart.begin(), numPart.end(), isDigitW)) {
+                    count = std::stoi(numPart);
+                }
+            } else if (inner.size() >= 2 && isMultChar(inner.back())) {
+                std::wstring numPart = util::trimWide(inner.substr(0, inner.size() - 1));
+                if (!numPart.empty() && std::all_of(numPart.begin(), numPart.end(), isDigitW)) {
+                    count = std::stoi(numPart);
+                }
+            }
+            if (count >= 2 && count <= 16) {
+                text = util::trimWide(trimmed.substr(0, openPos));
+                return count;
+            }
+        }
+    }
+
+    // Case 2: Bare trailing " x4" / " X4" / " ×4"
+    auto sp = trimmed.find_last_of(L" \t");
+    if (sp != std::wstring::npos && sp > 0 && sp + 2 < trimmed.size()) {
+        std::wstring tail = trimmed.substr(sp + 1);
+        if (tail.size() >= 2 && isMultChar(tail.front())) {
+            std::wstring numPart = tail.substr(1);
+            if (!numPart.empty() && std::all_of(numPart.begin(), numPart.end(), isDigitW)) {
+                int count = std::stoi(numPart);
+                if (count >= 2 && count <= 16) {
+                    text = util::trimWide(trimmed.substr(0, sp));
+                    return count;
+                }
+            }
+        }
+    }
+
+    return 1;
 }
 
 std::vector<std::string_view> splitLines(std::string_view text) {
@@ -117,6 +178,48 @@ void finalizeDocument(LyricDocument& doc) {
             }
         }
     }
+
+    // Clean trailing repeat shorthand like "(X4)" and expand long LRC repeats into timed lines
+    std::vector<LyricLine> expanded;
+    expanded.reserve(doc.lines.size());
+    for (auto& line : doc.lines) {
+        if (!line.translation.empty()) {
+            stripTrailingRepeatTag(line.translation);
+        }
+        if (line.hasSyllables()) {
+            int rep = stripTrailingRepeatTag(line.text);
+            if (rep >= 2) {
+                while (!line.syllables.empty() && line.syllables.back().utf16Start >= line.text.size()) {
+                    line.syllables.pop_back();
+                }
+                if (!line.syllables.empty()) {
+                    auto& last = line.syllables.back();
+                    if (last.utf16Start + last.utf16Length > line.text.size()) {
+                        last.utf16Length = static_cast<uint32_t>(line.text.size() - last.utf16Start);
+                        last.text = line.text.substr(last.utf16Start, last.utf16Length);
+                    }
+                }
+            }
+            expanded.push_back(std::move(line));
+        } else {
+            int rep = stripTrailingRepeatTag(line.text);
+            int64_t totalDur = line.endMs - line.startMs;
+            if (rep >= 2 && rep <= 8 && totalDur >= rep * 1200) {
+                int64_t slice = totalDur / rep;
+                for (int r = 0; r < rep; ++r) {
+                    LyricLine copy;
+                    copy.startMs = line.startMs + r * slice;
+                    copy.endMs = (r + 1 == rep) ? line.endMs : (copy.startMs + slice);
+                    copy.text = line.text;
+                    copy.translation = line.translation;
+                    expanded.push_back(std::move(copy));
+                }
+            } else {
+                expanded.push_back(std::move(line));
+            }
+        }
+    }
+    doc.lines = std::move(expanded);
 }
 
 LyricDocument parseLrc(std::string_view lrcUtf8, std::string_view source) {
@@ -247,7 +350,9 @@ void mergeTranslationLrc(LyricDocument& doc, std::string_view tlyricUtf8, int64_
             }
         }
         if (bestIdx >= 0 && doc.lines[bestIdx].translation.empty()) {
-            doc.lines[bestIdx].translation = tLine.text;
+            std::wstring cleanTrans = tLine.text;
+            stripTrailingRepeatTag(cleanTrans);
+            doc.lines[bestIdx].translation = std::move(cleanTrans);
             doc.hasTranslation = true;
         }
     }

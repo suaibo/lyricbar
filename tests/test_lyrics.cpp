@@ -77,11 +77,28 @@ int testTextHelpers() {
     return 0;
 }
 
+int testRepeatTagStripping() {
+    const char* lrc =
+        "[00:10.00]Around the world (X4)\n"
+        "[00:22.00]Next line\n";
+    auto doc = lyrics::parseLrc(lrc, "test");
+    // 12 seconds / 4 repeats -> expanded into 4 clean timed lines + 1 next line = 5 lines
+    ASSERT_TRUE(doc.lines.size() == 5);
+    ASSERT_TRUE(doc.lines[0].text == L"Around the world");
+    ASSERT_TRUE(doc.lines[0].startMs == 10000);
+    ASSERT_TRUE(doc.lines[1].startMs == 13000);
+    ASSERT_TRUE(doc.lines[2].startMs == 16000);
+    ASSERT_TRUE(doc.lines[3].startMs == 19000);
+    ASSERT_TRUE(doc.lines[4].text == L"Next line");
+    return 0;
+}
+
 int main() {
     if (testJson() != 0) return 1;
     if (testLrcAndTranslation() != 0) return 1;
     if (testYrcKaraokeEvaluation() != 0) return 1;
     if (testTextHelpers() != 0) return 1;
+    if (testRepeatTagStripping() != 0) return 1;
     std::cout << "All LyricBar unit tests passed!" << std::endl;
     return 0;
 }
