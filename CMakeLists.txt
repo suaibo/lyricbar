@@ -7,7 +7,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 if(MINGW)
     add_compile_options(-Wall -Wextra -Wno-unused-parameter -finput-charset=UTF-8 -fexec-charset=UTF-8)
-    add_link_options(-static-libgcc -static-libstdc++ -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic)
+    set(CMAKE_CXX_FLAGS_RELEASE "-O2 -DNDEBUG")
+    add_link_options(-static-libgcc -static-libstdc++)
     if(CMAKE_BUILD_TYPE STREQUAL "Release")
         add_link_options(-s)
     endif()
@@ -68,6 +69,9 @@ target_link_libraries(LyricBar PRIVATE
     user32
     comctl32
     advapi32
+    -Wl,-Bstatic
+    winpthread
+    -Wl,-Bdynamic
 )
 
 # Unit tests

@@ -12,9 +12,9 @@
 
 namespace lyricbar::media {
 
-namespace {
+namespace abi {
 
-// Official Windows SDK WinRT ABI IIDs
+// Official Windows SDK WinRT ABI IIDs (external linkage so GCC devirtualizer never assumes closed hierarchy)
 constexpr GUID IID_IAsyncInfo = {0x00000036, 0x0000, 0x0000, {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
 constexpr GUID IID_ISmtcManagerStatics = {0x2050c4ee, 0x11a0, 0x57de, {0xae, 0xd7, 0xc9, 0x7c, 0x70, 0x33, 0x82, 0x45}};
 constexpr GUID IID_IRandomAccessStream = {0x905a0fe1, 0xbc53, 0x11df, {0x8c, 0x49, 0x00, 0x1e, 0x4f, 0xc6, 0x86, 0xda}};
@@ -347,7 +347,9 @@ SpotifyWindowTitleResult readSpotifyWindowTitleFallback() {
     return res;
 }
 
-} // namespace
+} // namespace abi
+
+using namespace abi;
 
 struct SmtcClient::Impl {
     bool roInitialized = false;
