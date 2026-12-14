@@ -24,4 +24,4 @@ Thumbs.db
 .DS_Store
 
 # Test / debug snapshots
-preview_*.png
+/preview_*.png
