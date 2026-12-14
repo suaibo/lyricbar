@@ -1,5 +1,10 @@
 # LyricBar
 
+[![Build & Test](https://github.com/suaibo/lyricbar/actions/workflows/ci.yml/badge.svg)](https://github.com/suaibo/lyricbar/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Platform: Windows 10/11](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#)
+[![C++20](https://img.shields.io/badge/C%2B%2B-20-blue.svg)](#)
+
 **Featherweight native Windows 11 taskbar lyrics widget** — inspired by Lyricify's Taskbar Lyrics, distilled into a single ~1.5 MB native C++20 / Direct2D executable with zero heavy runtime and zero account setup.
 
 **轻量级 Windows 11 任务栏逐字歌词小组件** —— 受 Lyricify 任务栏歌词启发，只保留你每天真正在用的底部任务栏歌词体验：原生 C++20 + Direct2D/DirectWrite 渲染，单文件免依赖，极低内存占用，支持所有接入 Windows SMTC 的音乐播放器。
