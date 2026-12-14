@@ -10,6 +10,8 @@
 namespace lyricbar::ui {
 
 struct WindowCallbacks {
+    std::function<void()> onTimer;
+    std::function<void()> onTaskbarRecreated;
     std::function<void()> onCoverClick;
     std::function<void()> onDoubleClick;
     std::function<void(int deltaMs)> onWheelOffset;
@@ -62,6 +64,9 @@ private:
     static bool isFullscreenAppActive(HWND taskbarHwnd);
 
     HWND hwnd_ = nullptr;
+    HWND attachedTaskbar_ = nullptr;
+    bool embeddedAsChild_ = false;
+    UINT taskbarCreatedMsg_ = 0;
     WindowCallbacks callbacks_;
 
     HDC memDc_ = nullptr;

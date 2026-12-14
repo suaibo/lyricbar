@@ -104,6 +104,15 @@ int App::run(HINSTANCE hInstance, bool startInDemoMode) {
     };
 
     ui::WindowCallbacks cbs;
+    cbs.onTimer = [this]() {
+        onFrameTick();
+    };
+    cbs.onTaskbarRecreated = [this]() {
+        tray_.destroy();
+        tray_.create(window_.hwnd(), ui::TaskbarWindow::kTrayCallbackMsg);
+        window_.syncWithTaskbar(config_);
+        ++visualRevision_;
+    };
     cbs.onCoverClick = [this]() {
         if (!config_.demoMode) {
             pendingMediaAction_.store(1);
@@ -173,10 +182,6 @@ int App::run(HINSTANCE hInstance, bool startInDemoMode) {
 
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        if (msg.message == WM_TIMER && msg.wParam == 1) {
-            onFrameTick();
-            continue;
-        }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }

@@ -44,21 +44,48 @@ bool TaskbarWindow::create(HINSTANCE hInstance, WindowCallbacks callbacks) {
     wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
     wc.lpfnWndProc = &TaskbarWindow::wndProcStatic;
     wc.hInstance = hInstance;
+    wc.hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(101));
+    wc.hIconSm = static_cast<HICON>(LoadImageW(hInstance, MAKEINTRESOURCEW(101), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR));
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.lpszClassName = kWindowClassName;
     RegisterClassExW(&wc);
 
-    DWORD exStyle = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
-    hwnd_ = CreateWindowExW(
-        exStyle,
-        kWindowClassName,
-        L"LyricBar",
-        WS_POPUP,
-        0, 0, 360, 48,
-        nullptr,
-        nullptr,
-        hInstance,
-        this);
+    taskbarCreatedMsg_ = RegisterWindowMessageW(L"TaskbarCreated");
+
+    HWND taskbar = FindWindowW(L"Shell_TrayWnd", nullptr);
+    if (taskbar) {
+        // Embed directly as a layered child of Shell_TrayWnd so clicking the taskbar never hides or flickers it
+        DWORD exStyle = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        hwnd_ = CreateWindowExW(
+            exStyle,
+            kWindowClassName,
+            L"LyricBar",
+            WS_CHILD | WS_CLIPSIBLINGS,
+            10, 0, 360, 48,
+            taskbar,
+            nullptr,
+            hInstance,
+            this);
+        if (hwnd_) {
+            attachedTaskbar_ = taskbar;
+            embeddedAsChild_ = true;
+        }
+    }
+
+    if (!hwnd_) {
+        DWORD exStyle = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
+        hwnd_ = CreateWindowExW(
+            exStyle,
+            kWindowClassName,
+            L"LyricBar",
+            WS_POPUP,
+            0, 0, 360, 48,
+            nullptr,
+            nullptr,
+            hInstance,
+            this);
+        embeddedAsChild_ = false;
+    }
 
     if (!hwnd_) return false;
     dpi_ = getWindowDpiSafe(hwnd_);
@@ -175,6 +202,12 @@ void TaskbarWindow::syncWithTaskbar(const util::AppConfig& cfg, bool forceHide) 
         return;
     }
 
+    // Re-parent if explorer.exe restarted and created a new Shell_TrayWnd
+    if (embeddedAsChild_ && taskbar != attachedTaskbar_) {
+        SetParent(hwnd_, taskbar);
+        attachedTaskbar_ = taskbar;
+    }
+
     RECT tbRect{};
     if (!GetWindowRect(taskbar, &tbRect)) return;
     int tbWidth = tbRect.right - tbRect.left;
@@ -205,16 +238,15 @@ void TaskbarWindow::syncWithTaskbar(const util::AppConfig& cfg, bool forceHide) 
         } else if (cfg.dock == util::HorizontalDock::Custom) {
             targetX = tbRect.left + static_cast<int>(cfg.customOffsetX * scale);
         } else {
-            // Left dock: sits gracefully on the left side of the Windows 11 centered taskbar
             targetX = tbRect.left + static_cast<int>(10 * scale);
         }
         int minX = static_cast<int>(tbRect.left);
         int maxX = std::max(minX, static_cast<int>(tbRect.right) - targetW);
         targetX = std::clamp(targetX, minX, maxX);
-        xPx_ = targetX;
+        xPx_ = embeddedAsChild_ ? (targetX - minX) : targetX;
     }
 
-    yPx_ = targetY;
+    yPx_ = embeddedAsChild_ ? 0 : targetY;
     widthPx_ = targetW;
     heightPx_ = targetH;
 
@@ -223,10 +255,10 @@ void TaskbarWindow::syncWithTaskbar(const util::AppConfig& cfg, bool forceHide) 
         visible_ = true;
     }
 
-    // Keep above taskbar without stealing focus
+    // Keep at top of Shell_TrayWnd's children without stealing focus or flickering
     SetWindowPos(
         hwnd_,
-        HWND_TOPMOST,
+        embeddedAsChild_ ? HWND_TOP : HWND_TOPMOST,
         xPx_,
         yPx_,
         widthPx_,
@@ -312,9 +344,14 @@ LRESULT TaskbarWindow::wndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
                 POINT pt{};
                 GetCursorPos(&pt);
                 int newX = dragStartWinX_ + (pt.x - dragStartMouseX_);
-                newX = std::clamp(newX, taskbarLeftPx_, std::max(taskbarLeftPx_, taskbarRightPx_ - widthPx_));
+                if (embeddedAsChild_) {
+                    int maxLocal = std::max(0, (taskbarRightPx_ - taskbarLeftPx_) - widthPx_);
+                    newX = std::clamp(newX, 0, maxLocal);
+                } else {
+                    newX = std::clamp(newX, taskbarLeftPx_, std::max(taskbarLeftPx_, taskbarRightPx_ - widthPx_));
+                }
                 xPx_ = newX;
-                SetWindowPos(hwnd_, HWND_TOPMOST, xPx_, yPx_, widthPx_, heightPx_, SWP_NOACTIVATE);
+                SetWindowPos(hwnd_, embeddedAsChild_ ? HWND_TOP : HWND_TOPMOST, xPx_, yPx_, widthPx_, heightPx_, SWP_NOACTIVATE);
             }
             return 0;
         }
@@ -347,7 +384,8 @@ LRESULT TaskbarWindow::wndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
                 dragging_ = false;
                 ReleaseCapture();
                 float scale = dpi_ / 96.0f;
-                int offsetDip = static_cast<int>((xPx_ - taskbarLeftPx_) / scale);
+                int localX = embeddedAsChild_ ? xPx_ : (xPx_ - taskbarLeftPx_);
+                int offsetDip = static_cast<int>(localX / scale);
                 if (callbacks_.onDragMoved) {
                     callbacks_.onDragMoved(offsetDip);
                 }
@@ -387,6 +425,14 @@ LRESULT TaskbarWindow::wndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
 
+        case WM_TIMER: {
+            if (wParam == 1 && callbacks_.onTimer) {
+                callbacks_.onTimer();
+                return 0;
+            }
+            break;
+        }
+
         case kTrayCallbackMsg: {
             if (callbacks_.onTrayCallback) {
                 callbacks_.onTrayCallback(lParam);
@@ -395,6 +441,12 @@ LRESULT TaskbarWindow::wndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
         }
 
         default:
+            if (taskbarCreatedMsg_ != 0 && msg == taskbarCreatedMsg_) {
+                if (callbacks_.onTaskbarRecreated) {
+                    callbacks_.onTaskbarRecreated();
+                }
+                return 0;
+            }
             break;
     }
     return DefWindowProcW(hwnd_, msg, wParam, lParam);
