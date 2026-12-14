@@ -1,0 +1,48 @@
+name: Build & Test (Windows)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-mingw:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 MinGW-w64 (UCRT64)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-make
+
+      - name: Configure & Build (Release)
+        shell: msys2 {0}
+        run: |
+          cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j
+
+      - name: Run Unit Tests
+        shell: pwsh
+        run: .\build\lyricbar_tests.exe
+
+      - name: Verify Preview Render
+        shell: pwsh
+        run: |
+          Start-Process -FilePath .\build\LyricBar.exe -ArgumentList '--render-preview', 'preview_ci.png' -Wait
+          if (-not (Test-Path 'preview_ci.png')) { throw 'preview_ci.png was not generated' }
+
+      - name: Upload LyricBar.exe Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LyricBar-windows-x64
+          path: build/LyricBar.exe
+          if-no-files-found: error
