@@ -17,6 +17,8 @@ enum class PlaybackStatus {
 
 struct MediaSnapshot {
     bool hasSession = false;
+    bool isSpotify = false;
+    bool timelineReliable = false; // False when Spotify SMTC omits Position/EndTime
     std::string sourceAppId;
     std::string title;
     std::string artist;
@@ -26,7 +28,7 @@ struct MediaSnapshot {
     int64_t durationMs = 0;       // Track duration in ms
     int64_t rawPositionMs = 0;    // Last reported SMTC position
     int64_t lastUpdatedUtc100ns = 0;
-    std::vector<uint8_t> thumbnailBytes; // Populated when track changes
+    std::vector<uint8_t> thumbnailBytes; // Populated only when track changes
     bool thumbnailUpdated = false;
 };
 
@@ -38,17 +40,17 @@ public:
     SmtcClient(const SmtcClient&) = delete;
     SmtcClient& operator=(const SmtcClient&) = delete;
 
-    // Initializes WinRT SMTC session manager (safe to call on a dedicated background thread)
     bool initialize();
     void shutdown();
 
-    // Polls current SMTC session state. Pass fetchThumbnail=true when track changed.
-    MediaSnapshot poll(bool forceFetchThumbnail = false);
+    // preferSpotify: prioritizes Spotify Desktop/Store SMTC session over browsers/other apps
+    // refreshMetadata: when false, only performs cheap synchronous PlaybackInfo + Timeline reads
+    MediaSnapshot poll(bool preferSpotify = true, bool refreshMetadata = true, bool forceFetchThumbnail = false);
 
-    // Playback transport actions
-    bool togglePlayPause();
-    bool skipNext();
-    bool skipPrevious();
+    // Playback transport actions (targets preferred Spotify session if present)
+    bool togglePlayPause(bool preferSpotify = true);
+    bool skipNext(bool preferSpotify = true);
+    bool skipPrevious(bool preferSpotify = true);
 
 private:
     struct Impl;
