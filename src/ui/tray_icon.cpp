@@ -16,80 +16,20 @@ TrayIcon::~TrayIcon() {
 }
 
 HICON TrayIcon::createAppIcon() {
-    constexpr int S = 32;
-    std::vector<uint32_t> pixels(S * S, 0);
-
-    // Crisp rounded badge with soft emerald-teal gradient and three white lyric wave bars
-    for (int y = 0; y < S; ++y) {
-        for (int x = 0; x < S; ++x) {
-            float fx = (x + 0.5f) / S;
-            float fy = (y + 0.5f) / S;
-            // Rounded square SDF
-            float cx = std::abs(fx - 0.5f) - 0.34f;
-            float cy = std::abs(fy - 0.5f) - 0.34f;
-            float dist = std::hypot(std::max(cx, 0.0f), std::max(cy, 0.0f)) - 0.14f;
-            float alpha = std::clamp(0.5f - dist * S, 0.0f, 1.0f);
-            if (alpha <= 0.01f) continue;
-
-            // Gradient from warm emerald (#18B86A) to sky teal (#1E88E5)
-            float t = std::clamp(fx * 0.6f + fy * 0.4f, 0.0f, 1.0f);
-            float r = (24.0f * (1.0f - t) + 30.0f * t) / 255.0f;
-            float g = (184.0f * (1.0f - t) + 136.0f * t) / 255.0f;
-            float b = (106.0f * (1.0f - t) + 229.0f * t) / 255.0f;
-
-            // Three vertical equalizer / lyric bars in pure white
-            bool inBar =
-                (x >= 8 && x <= 11 && y >= 13 && y <= 23) ||
-                (x >= 14 && x <= 17 && y >= 8 && y <= 23) ||
-                (x >= 20 && x <= 23 && y >= 11 && y <= 23);
-            if (inBar) {
-                r = 1.0f;
-                g = 1.0f;
-                b = 1.0f;
-            }
-
-            uint8_t a8 = static_cast<uint8_t>(alpha * 255.0f);
-            uint8_t r8 = static_cast<uint8_t>(r * 255.0f);
-            uint8_t g8 = static_cast<uint8_t>(g * 255.0f);
-            uint8_t b8 = static_cast<uint8_t>(b * 255.0f);
-            pixels[static_cast<size_t>(y * S + x)] =
-                (static_cast<uint32_t>(a8) << 24) |
-                (static_cast<uint32_t>(r8) << 16) |
-                (static_cast<uint32_t>(g8) << 8) |
-                static_cast<uint32_t>(b8);
-        }
+    HINSTANCE hInst = GetModuleHandleW(nullptr);
+    int cx = GetSystemMetrics(SM_CXSMICON);
+    int cy = GetSystemMetrics(SM_CYSMICON);
+    HICON resIcon = static_cast<HICON>(LoadImageW(
+        hInst,
+        MAKEINTRESOURCEW(101),
+        IMAGE_ICON,
+        cx > 0 ? cx : 32,
+        cy > 0 ? cy : 32,
+        LR_DEFAULTCOLOR));
+    if (resIcon) {
+        return resIcon;
     }
-
-    BITMAPV5HEADER bi{};
-    bi.bV5Size = sizeof(BITMAPV5HEADER);
-    bi.bV5Width = S;
-    bi.bV5Height = -S;
-    bi.bV5Planes = 1;
-    bi.bV5BitCount = 32;
-    bi.bV5Compression = BI_BITFIELDS;
-    bi.bV5RedMask = 0x00FF0000;
-    bi.bV5GreenMask = 0x0000FF00;
-    bi.bV5BlueMask = 0x000000FF;
-    bi.bV5AlphaMask = 0xFF000000;
-
-    HDC hdc = GetDC(nullptr);
-    void* bits = nullptr;
-    HBITMAP hColor = CreateDIBSection(hdc, reinterpret_cast<BITMAPINFO*>(&bi), DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (hColor && bits) {
-        std::memcpy(bits, pixels.data(), pixels.size() * sizeof(uint32_t));
-    }
-    HBITMAP hMask = CreateBitmap(S, S, 1, 1, nullptr);
-    ReleaseDC(nullptr, hdc);
-
-    ICONINFO ii{};
-    ii.fIcon = TRUE;
-    ii.hbmMask = hMask;
-    ii.hbmColor = hColor;
-    HICON icon = CreateIconIndirect(&ii);
-
-    if (hColor) DeleteObject(hColor);
-    if (hMask) DeleteObject(hMask);
-    return icon;
+    return LoadIconW(nullptr, IDI_APPLICATION);
 }
 
 bool TrayIcon::create(HWND ownerHwnd, UINT callbackMsg) {
