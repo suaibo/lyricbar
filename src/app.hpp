@@ -2,6 +2,7 @@
 
 #include "lyrics/models.hpp"
 #include "media/smtc_client.hpp"
+#include "media/spotify_api.hpp"
 #include "ui/renderer.hpp"
 #include "ui/taskbar_window.hpp"
 #include "ui/tray_icon.hpp"
@@ -33,9 +34,10 @@ private:
     void stopMediaThread();
     void mediaThreadLoop();
 
-    void triggerLyricFetch(const media::MediaSnapshot& snap, bool bypassCache);
+    void triggerLyricFetch(const media::MediaSnapshot& snap, const std::string& spotifyTrackId, bool bypassCache);
     void handleMenuCommand(UINT cmdId);
     void adjustOffset(int deltaMs);
+    void setAdaptiveTimer(UINT intervalMs);
     void onFrameTick();
 
     util::AppConfig config_;
@@ -45,6 +47,8 @@ private:
 
     std::atomic<bool> running_{false};
     std::atomic<int> pendingMediaAction_{0}; // 1=toggle, 2=next, 3=prev
+    std::atomic<bool> preferSpotifyAtomic_{true};
+    std::atomic<bool> spDcDirty_{false};
     std::thread mediaThread_;
 
     // Shared state protected by stateMutex_
@@ -52,6 +56,9 @@ private:
     media::MediaSnapshot latestMedia_;
     double latestMediaTimestampSec_ = 0.0;
     std::string activeTrackKey_;
+    std::string activeSpotifyTrackId_;
+    std::string sharedSpDc_;
+    bool spotifyApiActive_ = false;
     lyrics::LyricDocument currentLyrics_;
     lyrics::LyricDocument demoLyrics_;
     std::vector<uint8_t> pendingCoverBytes_;
@@ -59,7 +66,7 @@ private:
     bool clearPendingCover_ = false;
     uint64_t fetchGeneration_ = 0;
 
-    // UI animation state (UI thread only)
+    // UI animation & dirty-frame state (UI thread only)
     int lastLineIndex_ = -2;
     std::wstring prevLineText_;
     std::wstring prevLineTrans_;
@@ -70,6 +77,10 @@ private:
     double demoStartSec_ = 0.0;
     double lastTaskbarSyncSec_ = -10.0;
     double lastFrameSec_ = 0.0;
+
+    UINT currentTimerMs_ = 0;
+    uint64_t lastFrameHash_ = 0;
+    uint64_t visualRevision_ = 1;
 };
 
 } // namespace lyricbar

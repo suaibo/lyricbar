@@ -160,6 +160,21 @@ void TrayIcon::showContextMenu(
     AppendMenuW(menu, MF_STRING | (cfg.hideWhenIdle ? MF_CHECKED : 0), IDM_TOGGLE_HIDE_IDLE, L"无播放时隐藏 (Hide When Idle)");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 
+    // Spotify auto-connect submenu
+    HMENU spMenu = CreatePopupMenu();
+    AppendMenuW(spMenu, MF_STRING | (cfg.preferSpotify ? MF_CHECKED : 0), IDM_TOGGLE_PREFER_SPOTIFY, L"Spotify 优先自动连接 (Auto-Connect)");
+    AppendMenuW(spMenu, MF_SEPARATOR, 0, nullptr);
+    std::wstring spStatus = cfg.spotifySpDc.empty()
+        ? L"当前模式：免登录自动连接 (SMTC + 本地时钟)"
+        : L"当前模式：Spotify Web API 精准同步 (已配置 sp_dc)";
+    AppendMenuW(spMenu, MF_STRING | MF_DISABLED | MF_GRAYED, 0, spStatus.c_str());
+    AppendMenuW(spMenu, MF_STRING, IDM_SPOTIFY_PASTE_SPDC, L"从剪贴板导入 sp_dc (可选精准同步)");
+    if (!cfg.spotifySpDc.empty()) {
+        AppendMenuW(spMenu, MF_STRING, IDM_SPOTIFY_CLEAR_SPDC, L"清除已保存的 sp_dc");
+    }
+    AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(spMenu), L"Spotify 连接 (Auto-Connect)");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+
     // Position & width submenu
     HMENU posMenu = CreatePopupMenu();
     AppendMenuW(posMenu, MF_STRING | (cfg.dock == util::HorizontalDock::Left ? MF_CHECKED : 0), IDM_DOCK_LEFT, L"停靠任务栏左侧");
