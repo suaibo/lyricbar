@@ -19,11 +19,13 @@ struct AppConfig {
     bool hideWhenIdle = false;
     bool unlockDrag = false;
     bool demoMode = false;
+    bool preferSpotify = true; // Auto-prioritize Spotify SMTC & window over browsers
     HorizontalDock dock = HorizontalDock::Left;
     int customOffsetX = 12;   // DIPs from left of taskbar when dock == Custom
     int widthDip = 360;       // Widget width in DIPs
     int offsetMs = 0;         // Global lyric timing offset in ms
     std::string preferredSource = "auto"; // "auto", "netease", "qq", "lrclib"
+    std::string spotifySpDc;              // Optional sp_dc cookie for exact Spotify Web API sync
 };
 
 std::filesystem::path getAppDataDir();

@@ -30,6 +30,7 @@ add_library(lyricbar_core STATIC
     src/providers/http_client.cpp
     src/providers/lyrics_fetcher.cpp
     src/media/smtc_client.cpp
+    src/media/spotify_api.cpp
 )
 
 target_include_directories(lyricbar_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -40,6 +41,7 @@ target_link_libraries(lyricbar_core PUBLIC
     runtimeobject
     shlwapi
     shell32
+    bcrypt
 )
 
 # Main GUI executable

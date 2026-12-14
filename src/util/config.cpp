@@ -72,6 +72,7 @@ AppConfig loadConfig() {
     if (auto* v = parsed->get("showAlbumCover")) cfg.showAlbumCover = v->asBool(cfg.showAlbumCover);
     if (auto* v = parsed->get("hideWhenIdle")) cfg.hideWhenIdle = v->asBool(cfg.hideWhenIdle);
     if (auto* v = parsed->get("unlockDrag")) cfg.unlockDrag = v->asBool(cfg.unlockDrag);
+    if (auto* v = parsed->get("preferSpotify")) cfg.preferSpotify = v->asBool(cfg.preferSpotify);
     if (auto* v = parsed->get("dock")) cfg.dock = stringToDock(v->asStringOr("left"));
     if (auto* v = parsed->get("customOffsetX")) cfg.customOffsetX = static_cast<int>(v->asInt64(cfg.customOffsetX));
     if (auto* v = parsed->get("widthDip")) {
@@ -80,6 +81,7 @@ AppConfig loadConfig() {
     }
     if (auto* v = parsed->get("offsetMs")) cfg.offsetMs = static_cast<int>(v->asInt64(cfg.offsetMs));
     if (auto* v = parsed->get("preferredSource")) cfg.preferredSource = v->asStringOr("auto");
+    if (auto* v = parsed->get("spotifySpDc")) cfg.spotifySpDc = v->asString();
     return cfg;
 }
 
@@ -90,11 +92,13 @@ bool saveConfig(const AppConfig& cfg) {
     obj["showAlbumCover"] = cfg.showAlbumCover;
     obj["hideWhenIdle"] = cfg.hideWhenIdle;
     obj["unlockDrag"] = cfg.unlockDrag;
+    obj["preferSpotify"] = cfg.preferSpotify;
     obj["dock"] = dockToString(cfg.dock);
     obj["customOffsetX"] = cfg.customOffsetX;
     obj["widthDip"] = cfg.widthDip;
     obj["offsetMs"] = cfg.offsetMs;
     obj["preferredSource"] = cfg.preferredSource;
+    obj["spotifySpDc"] = cfg.spotifySpDc;
 
     std::ofstream out(getConfigPath(), std::ios::binary | std::ios::trunc);
     if (!out) return false;
