@@ -44,6 +44,16 @@
 | 按住 `Alt` + 左键拖动 | 在任务栏内自由调整水平位置 |
 | 右键点击歌词或系统托盘图标 | 打开设置菜单（译文、逐字、封面、停靠、宽度、歌词源、演示模式、开机自启） |
 
+## 下载与运行 · Download & Run
+
+从 [Releases](https://github.com/suaibo/lyricbar/releases/latest) 下载 `LyricBar-*-windows-x64.zip`，解压后直接运行 `LyricBar.exe`。
+
+> **关于 Windows 安全提示（SmartScreen / 解除锁定）**：由于个人开源项目未使用付费商业 CA 代码签名证书，从浏览器下载的压缩包会被 Windows 标记为网络来源（Mark-of-the-Web），首次运行可能弹出“是否运行此文件”或 SmartScreen 提示。可在解压后右键 `LyricBar.exe → 属性 → 勾选“解除锁定”`，或在 PowerShell 中执行一次：
+> ```powershell
+> Unblock-File .\LyricBar.exe
+> ```
+> 之后即可永久无提示直接运行。
+
 ## 命令行参数 · CLI Options
 
 ```powershell
