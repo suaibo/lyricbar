@@ -18,11 +18,12 @@ struct RenderState {
     std::wstring prevTranslation;
     float lineTransition = 1.0f; // 0.0 -> 1.0 cubic ease-out
 
-    // Track metadata fallback (shown when paused / no lyrics)
+    // Track metadata fallback (shown when paused / no lyrics / instrumental gap)
     std::wstring trackTitle;
     std::wstring trackArtist;
     bool isPlaying = false;
     bool hasMedia = false;
+    bool isSpotify = false;
 
     // Visual toggles & theme
     bool darkTheme = true;
@@ -34,7 +35,7 @@ struct RenderState {
     float hoverAlpha = 0.0f; // 0..1 smooth hover fade
     bool dragUnlocked = false;
 
-    // Transient offset toast (e.g. "+200 ms")
+    // Transient offset toast (e.g. "+200ms")
     std::wstring toastText;
     float toastAlpha = 0.0f;
 
@@ -56,23 +57,22 @@ public:
     // Resizes the offscreen 32-bit premultiplied BGRA surface
     bool resize(int pixelWidth, int pixelHeight, float dpi);
 
-    // Updates album cover from encoded JPEG/PNG/BMP bytes (empty clears to procedural art)
+    // Downscales (Fant filter) and uploads album cover into a compact 96x96 bitmap
     void setAlbumArtBytes(const std::vector<uint8_t>& imageBytes);
     void clearAlbumArt();
 
-    // Renders a frame into the internal surface
+    // Zero-copy render directly into caller's 32-bit premultiplied BGRA DIB buffer
+    bool renderToBuffer(const RenderState& state, uint8_t* dstPixels, size_t dstBufferBytes);
+
+    // Convenience render into internal buffer (used for --render-preview PNG export)
     bool render(const RenderState& state);
 
-    // Returns the premultiplied BGRA pixel buffer (width * height * 4 bytes)
     const uint8_t* pixels() const;
     int pixelWidth() const;
     int pixelHeight() const;
     float dpi() const;
 
-    // Hit-test helper: returns true if (xDip, yDip) is over the album cover region
     bool hitTestCover(float xDip, float yDip, bool showAlbumCover) const;
-
-    // Saves the rendered frame (optionally composited onto a solid taskbar preview backdrop) to PNG
     bool saveToPng(const std::wstring& path, bool compositePreviewBackdrop = false, bool darkTheme = true) const;
 
 private:

@@ -31,7 +31,6 @@ D2D1_COLOR_F rgba(float r, float g, float b, float a = 1.0f) {
     return D2D1::ColorF(r, g, b, a);
 }
 
-// Creates a memory IStream from a byte buffer for WIC decoding
 IStream* createMemoryStream(const std::vector<uint8_t>& bytes) {
     if (bytes.empty()) return nullptr;
     HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes.size());
@@ -65,31 +64,120 @@ struct TaskbarRenderer::Impl {
 
     IWICBitmap* wicTarget = nullptr;
     ID2D1RenderTarget* rt = nullptr;
+    ID2D1SolidColorBrush* sharedBrush = nullptr; // Reused across all solid fills/strokes
+
+    // Compact 96x96 max album art (36 KB RAM instead of multi-MB full-res)
+    IWICBitmap* albumWicSmall = nullptr;
     ID2D1Bitmap* albumBitmap = nullptr;
-    IWICBitmap* albumWicBitmap = nullptr;
     D2D1_COLOR_F accentColor = D2D1::ColorF(0.95f, 0.72f, 0.22f, 1.0f);
     bool hasCustomCover = false;
+
+    // Cached text layouts to avoid re-shaping fonts 60 times/sec
+    std::wstring cachedPrimaryText;
+    IDWriteTextLayout* cachedPrimaryLayout = nullptr;
+    DWRITE_TEXT_METRICS cachedPrimaryMetrics{};
+
+    std::wstring cachedSecondaryText;
+    IDWriteTextLayout* cachedSecondaryLayout = nullptr;
+    DWRITE_TEXT_METRICS cachedSecondaryMetrics{};
+
+    std::wstring cachedPrevPrimaryText;
+    IDWriteTextLayout* cachedPrevPrimaryLayout = nullptr;
+    DWRITE_TEXT_METRICS cachedPrevPrimaryMetrics{};
+
+    std::wstring cachedPrevSecondaryText;
+    IDWriteTextLayout* cachedPrevSecondaryLayout = nullptr;
+    DWRITE_TEXT_METRICS cachedPrevSecondaryMetrics{};
+
+    // Cached cover clip geometry (rebuilt only on resize)
+    ID2D1RoundedRectangleGeometry* coverClipGeo = nullptr;
+    float cachedClipX = -1.0f;
+    float cachedClipY = -1.0f;
+    float cachedClipSize = -1.0f;
 
     int widthPx = 0;
     int heightPx = 0;
     float dpi = 96.0f;
-    std::vector<uint8_t> pixelBuffer;
+    std::vector<uint8_t> previewPixelBuffer; // Only allocated when render() / saveToPng() is called
 
-    // Layout metrics in DIPs (updated each frame)
-    float coverX = 6.0f;
+    float coverX = 7.0f;
     float coverY = 7.0f;
     float coverSize = 32.0f;
 
     void releaseRenderTarget() {
+        safeRelease(sharedBrush);
         safeRelease(albumBitmap);
         safeRelease(rt);
         safeRelease(wicTarget);
     }
 
+    void releaseLayoutCache() {
+        safeRelease(cachedPrimaryLayout);
+        safeRelease(cachedSecondaryLayout);
+        safeRelease(cachedPrevPrimaryLayout);
+        safeRelease(cachedPrevSecondaryLayout);
+        cachedPrimaryText.clear();
+        cachedSecondaryText.clear();
+        cachedPrevPrimaryText.clear();
+        cachedPrevSecondaryText.clear();
+    }
+
+    ID2D1SolidColorBrush* brush(D2D1_COLOR_F color) {
+        if (!sharedBrush && rt) {
+            rt->CreateSolidColorBrush(color, &sharedBrush);
+        }
+        if (sharedBrush) {
+            sharedBrush->SetColor(color);
+        }
+        return sharedBrush;
+    }
+
+    ID2D1RoundedRectangleGeometry* getCoverClipGeometry(float x, float y, float size, float radius) {
+        if (coverClipGeo &&
+            std::abs(cachedClipX - x) < 0.05f &&
+            std::abs(cachedClipY - y) < 0.05f &&
+            std::abs(cachedClipSize - size) < 0.05f) {
+            return coverClipGeo;
+        }
+        safeRelease(coverClipGeo);
+        D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(D2D1::RectF(x, y, x + size, y + size), radius, radius);
+        if (SUCCEEDED(d2dFactory->CreateRoundedRectangleGeometry(rr, &coverClipGeo))) {
+            cachedClipX = x;
+            cachedClipY = y;
+            cachedClipSize = size;
+        }
+        return coverClipGeo;
+    }
+
+    IDWriteTextLayout* getOrCreateLayout(
+        const std::wstring& text,
+        IDWriteTextFormat* fmt,
+        float maxH,
+        std::wstring& cacheStr,
+        IDWriteTextLayout*& cacheLayout,
+        DWRITE_TEXT_METRICS& cacheMetrics) {
+        if (text.empty()) return nullptr;
+        if (cacheLayout && cacheStr == text) {
+            return cacheLayout;
+        }
+        safeRelease(cacheLayout);
+        cacheStr = text;
+        if (SUCCEEDED(dwriteFactory->CreateTextLayout(
+                text.c_str(),
+                static_cast<UINT32>(text.size()),
+                fmt,
+                4096.0f,
+                maxH,
+                &cacheLayout)) && cacheLayout) {
+            cacheLayout->GetMetrics(&cacheMetrics);
+        }
+        return cacheLayout;
+    }
+
     bool rebuildAlbumBitmap() {
         safeRelease(albumBitmap);
-        if (!rt || !albumWicBitmap) return false;
-        HRESULT hr = rt->CreateBitmapFromWicBitmap(albumWicBitmap, nullptr, &albumBitmap);
+        if (!rt || !albumWicSmall) return false;
+        HRESULT hr = rt->CreateBitmapFromWicBitmap(albumWicSmall, nullptr, &albumBitmap);
         return SUCCEEDED(hr);
     }
 
@@ -106,12 +194,12 @@ struct TaskbarRenderer::Impl {
         BYTE* data = nullptr;
         if (SUCCEEDED(lock->GetStride(&stride)) && SUCCEEDED(lock->GetDataPointer(&bufSize, &data)) && data) {
             double rSum = 0, gSum = 0, bSum = 0, wSum = 0;
-            UINT stepX = std::max<UINT>(1, w / 16);
-            UINT stepY = std::max<UINT>(1, h / 16);
+            UINT stepX = std::max<UINT>(1, w / 12);
+            UINT stepY = std::max<UINT>(1, h / 12);
             for (UINT y = 0; y < h; y += stepY) {
                 const BYTE* row = data + y * stride;
                 for (UINT x = 0; x < w; x += stepX) {
-                    const BYTE* px = row + x * 4; // PBGRA
+                    const BYTE* px = row + x * 4;
                     float b = px[0] / 255.0f;
                     float g = px[1] / 255.0f;
                     float r = px[2] / 255.0f;
@@ -139,7 +227,6 @@ struct TaskbarRenderer::Impl {
     void drawProceduralCover(float x, float y, float size, float radius) {
         D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(D2D1::RectF(x, y, x + size, y + size), radius, radius);
 
-        // Warm golden sunset gradient backdrop
         D2D1_GRADIENT_STOP stops[2] = {
             {0.0f, rgba(0.99f, 0.80f, 0.24f, 1.0f)},
             {1.0f, rgba(0.95f, 0.63f, 0.16f, 1.0f)}
@@ -158,23 +245,16 @@ struct TaskbarRenderer::Impl {
         }
         safeRelease(stopCol);
 
-        // Minimalist cream ribbon wave + music note glyph
-        ID2D1RoundedRectangleGeometry* clipGeo = nullptr;
-        if (SUCCEEDED(d2dFactory->CreateRoundedRectangleGeometry(rr, &clipGeo))) {
+        auto* clipGeo = getCoverClipGeometry(x, y, size, radius);
+        if (clipGeo) {
             rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), clipGeo), nullptr);
 
-            ID2D1SolidColorBrush* creamBrush = nullptr;
-            rt->CreateSolidColorBrush(rgba(1.0f, 0.96f, 0.84f, 0.92f), &creamBrush);
-            if (creamBrush) {
+            if (auto* b = brush(rgba(1.0f, 0.96f, 0.84f, 0.92f))) {
                 D2D1_ELLIPSE e1 = D2D1::Ellipse(D2D1::Point2F(x + size * 0.42f, y + size * 0.78f), size * 0.48f, size * 0.36f);
-                rt->FillEllipse(e1, creamBrush);
-                creamBrush->Release();
+                rt->FillEllipse(e1, b);
             }
 
-            // Crisp emerald equalizer bars in bottom-right corner
-            ID2D1SolidColorBrush* greenBrush = nullptr;
-            rt->CreateSolidColorBrush(rgba(0.11f, 0.64f, 0.31f, 0.95f), &greenBrush);
-            if (greenBrush) {
+            if (auto* b = brush(rgba(0.11f, 0.64f, 0.31f, 0.95f))) {
                 float bw = size * 0.10f;
                 float gap = size * 0.05f;
                 float bx = x + size * 0.46f;
@@ -184,13 +264,11 @@ struct TaskbarRenderer::Impl {
                     float rx = bx + i * (bw + gap);
                     rt->FillRoundedRectangle(
                         D2D1::RoundedRect(D2D1::RectF(rx, by - heights[i], rx + bw, by), bw * 0.4f, bw * 0.4f),
-                        greenBrush);
+                        b);
                 }
-                greenBrush->Release();
             }
 
             rt->PopLayer();
-            clipGeo->Release();
         }
     }
 
@@ -221,36 +299,26 @@ struct TaskbarRenderer::Impl {
         }
         safeRelease(glowCol);
 
-        // Album image or procedural artwork
         if (hasCustomCover && albumBitmap) {
-            ID2D1RoundedRectangleGeometry* clipGeo = nullptr;
-            if (SUCCEEDED(d2dFactory->CreateRoundedRectangleGeometry(rr, &clipGeo))) {
+            if (auto* clipGeo = getCoverClipGeometry(x, y, size, radius)) {
                 rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), clipGeo), nullptr);
                 rt->DrawBitmap(albumBitmap, rect, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
                 rt->PopLayer();
-                clipGeo->Release();
             }
         } else {
             drawProceduralCover(x, y, size, radius);
         }
 
-        // Hover playback control overlay on album cover
+        // Hover playback control overlay
         if (state.hoverAlpha > 0.02f) {
             float overlayAlpha = state.hoverAlpha * (state.coverHovered ? 0.58f : 0.36f);
-            ID2D1SolidColorBrush* scrim = nullptr;
-            rt->CreateSolidColorBrush(rgba(0.0f, 0.0f, 0.0f, overlayAlpha), &scrim);
-            if (scrim) {
-                rt->FillRoundedRectangle(rr, scrim);
-                scrim->Release();
+            if (auto* b = brush(rgba(0.0f, 0.0f, 0.0f, overlayAlpha))) {
+                rt->FillRoundedRectangle(rr, b);
             }
-
-            ID2D1SolidColorBrush* glyph = nullptr;
-            rt->CreateSolidColorBrush(rgba(1.0f, 1.0f, 1.0f, state.hoverAlpha * 0.95f), &glyph);
-            if (glyph) {
+            if (auto* glyph = brush(rgba(1.0f, 1.0f, 1.0f, state.hoverAlpha * 0.95f))) {
                 float cx = x + size * 0.5f;
                 float cy = y + size * 0.5f;
                 if (state.isPlaying) {
-                    // Pause bars
                     float bw = size * 0.11f;
                     float bh = size * 0.36f;
                     float gap = size * 0.09f;
@@ -261,7 +329,6 @@ struct TaskbarRenderer::Impl {
                         D2D1::RoundedRect(D2D1::RectF(cx + gap * 0.5f, cy - bh * 0.5f, cx + gap * 0.5f + bw, cy + bh * 0.5f), 1.2f, 1.2f),
                         glyph);
                 } else {
-                    // Play triangle
                     ID2D1PathGeometry* tri = nullptr;
                     if (SUCCEEDED(d2dFactory->CreatePathGeometry(&tri))) {
                         ID2D1GeometrySink* sink = nullptr;
@@ -278,22 +345,16 @@ struct TaskbarRenderer::Impl {
                         tri->Release();
                     }
                 }
-                glyph->Release();
             }
         }
 
         // Crisp subtle rim highlight
-        ID2D1SolidColorBrush* rim = nullptr;
-        rt->CreateSolidColorBrush(
-            state.darkTheme ? rgba(1.0f, 1.0f, 1.0f, 0.16f) : rgba(0.0f, 0.0f, 0.0f, 0.10f),
-            &rim);
-        if (rim) {
+        if (auto* rim = brush(state.darkTheme ? rgba(1.0f, 1.0f, 1.0f, 0.16f) : rgba(0.0f, 0.0f, 0.0f, 0.10f))) {
             D2D1_ROUNDED_RECT insetRr = D2D1::RoundedRect(
                 D2D1::RectF(x + 0.5f, y + 0.5f, x + size - 0.5f, y + size - 0.5f),
                 std::max(1.0f, radius - 0.5f),
                 std::max(1.0f, radius - 0.5f));
             rt->DrawRoundedRectangle(insetRr, rim, 1.0f);
-            rim->Release();
         }
     }
 
@@ -310,16 +371,13 @@ struct TaskbarRenderer::Impl {
         uint32_t startIdx = std::min(lyric.activeUnitIndex, maxIdx);
         uint32_t endIdx = std::min(startIdx + lyric.activeUnitLength, maxIdx);
 
+        if (startIdx >= maxIdx) return textWidth;
+
         float x0 = 0.0f, y0 = 0.0f;
         DWRITE_HIT_TEST_METRICS m0{};
-        if (startIdx >= maxIdx) {
-            return textWidth;
-        }
         layout->HitTestTextPosition(startIdx, FALSE, &x0, &y0, &m0);
 
-        if (endIdx <= startIdx) {
-            return x0;
-        }
+        if (endIdx <= startIdx) return x0;
 
         float x1 = x0, y1 = y0;
         DWRITE_HIT_TEST_METRICS m1{};
@@ -333,8 +391,10 @@ struct TaskbarRenderer::Impl {
     }
 
     void drawLyricBlock(
-        const std::wstring& primaryText,
-        const std::wstring& secondaryText,
+        IDWriteTextLayout* primaryLayout,
+        const DWRITE_TEXT_METRICS& pm,
+        IDWriteTextLayout* secondaryLayout,
+        const DWRITE_TEXT_METRICS& sm,
         const lyrics::ActiveLyricState* karaokeState,
         const RenderState& state,
         float textLeft,
@@ -342,55 +402,22 @@ struct TaskbarRenderer::Impl {
         float heightDip,
         float yShift,
         float opacity) {
-        if (primaryText.empty() || opacity <= 0.01f) return;
+        if (!primaryLayout || opacity <= 0.01f) return;
 
-        bool showSub = state.showTranslation && !secondaryText.empty();
-
-        IDWriteTextLayout* primaryLayout = nullptr;
-        dwriteFactory->CreateTextLayout(
-            primaryText.c_str(),
-            static_cast<UINT32>(primaryText.size()),
-            primaryFormat,
-            4096.0f,
-            32.0f,
-            &primaryLayout);
-        if (!primaryLayout) return;
-
-        DWRITE_TEXT_METRICS pm{};
-        primaryLayout->GetMetrics(&pm);
-
-        IDWriteTextLayout* secondaryLayout = nullptr;
-        DWRITE_TEXT_METRICS sm{};
-        if (showSub) {
-            dwriteFactory->CreateTextLayout(
-                secondaryText.c_str(),
-                static_cast<UINT32>(secondaryText.size()),
-                secondaryFormat,
-                4096.0f,
-                24.0f,
-                &secondaryLayout);
-            if (secondaryLayout) {
-                secondaryLayout->GetMetrics(&sm);
-            }
-        }
-
-        // Compute karaoke sweep position in layout-local coordinates
+        bool showSub = state.showTranslation && (secondaryLayout != nullptr);
         bool useKaraoke = (karaokeState != nullptr) && state.wordByWordKaraoke && state.isPlaying;
+
         float sweepLocalX = pm.width;
         if (useKaraoke) {
             sweepLocalX = computeKaraokeSweepX(primaryLayout, *karaokeState, pm.width);
         }
 
-        // Smooth horizontal marquee if primary text overflows available width
         float scrollX = 0.0f;
         if (pm.width > textAvailWidth) {
             float maxScroll = pm.width - textAvailWidth + 8.0f;
             if (useKaraoke) {
-                // Keep active word comfortably at ~42% of visible viewport
-                float target = sweepLocalX - textAvailWidth * 0.42f;
-                scrollX = std::clamp(target, 0.0f, maxScroll);
+                scrollX = std::clamp(sweepLocalX - textAvailWidth * 0.42f, 0.0f, maxScroll);
             } else {
-                // Gentle ping-pong scroll
                 double cycle = std::fmod(state.timeSec * 22.0, static_cast<double>(maxScroll * 2.0f + 40.0f));
                 if (cycle < 20.0) scrollX = 0.0f;
                 else if (cycle < 20.0 + maxScroll) scrollX = static_cast<float>(cycle - 20.0);
@@ -401,7 +428,7 @@ struct TaskbarRenderer::Impl {
 
         float primaryY = 0.0f;
         float secondaryY = 0.0f;
-        if (showSub && secondaryLayout) {
+        if (showSub) {
             float lineGap = 1.0f;
             float totalH = pm.height + lineGap + sm.height;
             primaryY = (heightDip - totalH) * 0.5f - 0.5f + yShift;
@@ -410,13 +437,13 @@ struct TaskbarRenderer::Impl {
             primaryY = (heightDip - pm.height) * 0.5f + yShift;
         }
 
-        // Clip text viewport with soft edge opacity mask when overflowing
         D2D1_RECT_F clipRect = D2D1::RectF(textLeft, 0.0f, textLeft + textAvailWidth, heightDip);
+        bool needLeftFade = scrollX > 1.0f;
+        bool needRightFade = (pm.width - scrollX) > textAvailWidth + 1.0f || (showSub && sm.width > textAvailWidth + 1.0f);
+        bool needLayer = (opacity < 0.99f) || needLeftFade || needRightFade;
+
         ID2D1LinearGradientBrush* maskBrush = nullptr;
         ID2D1GradientStopCollection* maskStops = nullptr;
-        bool needLeftFade = scrollX > 1.0f;
-        bool needRightFade = (pm.width - scrollX) > textAvailWidth + 1.0f || (secondaryLayout && sm.width > textAvailWidth + 1.0f);
-
         if (needLeftFade || needRightFade) {
             float fadeFrac = std::min(0.12f, 18.0f / std::max(1.0f, textAvailWidth));
             D2D1_GRADIENT_STOP stops[4] = {
@@ -435,29 +462,28 @@ struct TaskbarRenderer::Impl {
             }
         }
 
-        D2D1_LAYER_PARAMETERS layerParams = D2D1::LayerParameters(
-            clipRect,
-            nullptr,
-            D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-            D2D1::IdentityMatrix(),
-            opacity,
-            maskBrush,
-            D2D1_LAYER_OPTIONS_NONE);
-        rt->PushLayer(layerParams, nullptr);
+        if (needLayer) {
+            D2D1_LAYER_PARAMETERS layerParams = D2D1::LayerParameters(
+                clipRect,
+                nullptr,
+                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                D2D1::IdentityMatrix(),
+                opacity,
+                maskBrush,
+                D2D1_LAYER_OPTIONS_NONE);
+            rt->PushLayer(layerParams, nullptr);
+        } else {
+            rt->PushAxisAlignedClip(clipRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        }
 
         float drawX = textLeft - scrollX;
 
-        // Subtle crisp shadow for legibility on translucent Windows 11 taskbar
         if (state.darkTheme) {
-            ID2D1SolidColorBrush* shadowBrush = nullptr;
-            rt->CreateSolidColorBrush(rgba(0.0f, 0.0f, 0.0f, 0.34f), &shadowBrush);
-            if (shadowBrush) {
-                rt->DrawTextLayout(D2D1::Point2F(drawX, primaryY + 1.0f), primaryLayout, shadowBrush);
-                shadowBrush->Release();
+            if (auto* shadow = brush(rgba(0.0f, 0.0f, 0.0f, 0.34f))) {
+                rt->DrawTextLayout(D2D1::Point2F(drawX, primaryY + 1.0f), primaryLayout, shadow);
             }
         }
 
-        // Primary lyric brush: feathered karaoke sweep or clean solid
         D2D1_COLOR_F activeColor = state.darkTheme
             ? rgba(0.98f, 0.99f, 1.0f, state.isPlaying ? 0.98f : 0.78f)
             : rgba(0.07f, 0.08f, 0.11f, state.isPlaying ? 0.96f : 0.74f);
@@ -486,33 +512,131 @@ struct TaskbarRenderer::Impl {
                 kBrush->Release();
             }
             safeRelease(kCol);
-        } else {
-            ID2D1SolidColorBrush* solid = nullptr;
-            rt->CreateSolidColorBrush(activeColor, &solid);
-            if (solid) {
-                rt->DrawTextLayout(D2D1::Point2F(drawX, primaryY), primaryLayout, solid);
-                solid->Release();
-            }
+        } else if (auto* solid = brush(activeColor)) {
+            rt->DrawTextLayout(D2D1::Point2F(drawX, primaryY), primaryLayout, solid);
         }
 
-        // Translation / secondary line
-        if (showSub && secondaryLayout) {
+        if (showSub) {
             D2D1_COLOR_F subColor = state.darkTheme
                 ? rgba(0.88f, 0.90f, 0.94f, state.isPlaying ? 0.66f : 0.50f)
                 : rgba(0.12f, 0.13f, 0.18f, state.isPlaying ? 0.62f : 0.46f);
-            ID2D1SolidColorBrush* subBrush = nullptr;
-            rt->CreateSolidColorBrush(subColor, &subBrush);
-            if (subBrush) {
+            if (auto* subBrush = brush(subColor)) {
                 rt->DrawTextLayout(D2D1::Point2F(textLeft, secondaryY), secondaryLayout, subBrush);
-                subBrush->Release();
             }
         }
 
-        rt->PopLayer();
+        if (needLayer) {
+            rt->PopLayer();
+        } else {
+            rt->PopAxisAlignedClip();
+        }
         safeRelease(maskBrush);
         safeRelease(maskStops);
-        safeRelease(secondaryLayout);
-        safeRelease(primaryLayout);
+    }
+
+    bool drawScene(const RenderState& state) {
+        if (!rt || !wicTarget) return false;
+
+        const float scale = dpi / 96.0f;
+        const float widthDip = static_cast<float>(widthPx) / scale;
+        const float heightDip = static_cast<float>(heightPx) / scale;
+
+        rt->BeginDraw();
+        rt->Clear(D2D1::ColorF(0, 0, 0, 0));
+
+        float pillAlpha = std::max(state.hoverAlpha, state.dragUnlocked ? 0.65f : 0.0f);
+        if (pillAlpha > 0.01f) {
+            D2D1_ROUNDED_RECT pill = D2D1::RoundedRect(
+                D2D1::RectF(1.0f, 3.0f, widthDip - 1.0f, heightDip - 3.0f), 8.0f, 8.0f);
+            if (auto* fill = brush(state.darkTheme ? rgba(1.0f, 1.0f, 1.0f, 0.075f * pillAlpha)
+                                                   : rgba(0.0f, 0.0f, 0.0f, 0.055f * pillAlpha))) {
+                rt->FillRoundedRectangle(pill, fill);
+            }
+            if (auto* stroke = brush(state.dragUnlocked
+                    ? rgba(0.38f, 0.72f, 1.0f, 0.55f)
+                    : (state.darkTheme ? rgba(1.0f, 1.0f, 1.0f, 0.11f * pillAlpha)
+                                       : rgba(0.0f, 0.0f, 0.0f, 0.09f * pillAlpha)))) {
+                rt->DrawRoundedRectangle(pill, stroke, 1.0f);
+            }
+        }
+
+        float textLeft = 10.0f;
+        if (state.showAlbumCover) {
+            coverSize = std::clamp(heightDip - 14.0f, 24.0f, 34.0f);
+            coverX = 7.0f;
+            coverY = (heightDip - coverSize) * 0.5f;
+            drawCover(state, coverX, coverY, coverSize);
+            textLeft = coverX + coverSize + 10.0f;
+        }
+
+        float textAvailWidth = std::max(40.0f, widthDip - textLeft - 10.0f);
+
+        std::wstring primary = state.lyric.text;
+        std::wstring secondary = state.lyric.translation;
+        const lyrics::ActiveLyricState* karaokePtr = &state.lyric;
+
+        if (primary.empty()) {
+            karaokePtr = nullptr;
+            if (state.hasMedia && !state.trackTitle.empty()) {
+                primary = state.trackTitle;
+                secondary = state.trackArtist;
+            } else {
+                primary = L"LyricBar";
+                secondary = L"等待 Spotify 或媒体播放 · 右键设置";
+            }
+        }
+
+        float t = easeOutCubic(state.lineTransition);
+        if (t < 0.99f && !state.prevText.empty() && state.prevText != primary) {
+            auto* prevPL = getOrCreateLayout(state.prevText, primaryFormat, 32.0f, cachedPrevPrimaryText, cachedPrevPrimaryLayout, cachedPrevPrimaryMetrics);
+            auto* prevSL = getOrCreateLayout(state.prevTranslation, secondaryFormat, 24.0f, cachedPrevSecondaryText, cachedPrevSecondaryLayout, cachedPrevSecondaryMetrics);
+            drawLyricBlock(prevPL, cachedPrevPrimaryMetrics, prevSL, cachedPrevSecondaryMetrics, nullptr, state, textLeft, textAvailWidth, heightDip, -5.5f * t, 1.0f - t);
+        }
+
+        auto* curPL = getOrCreateLayout(primary, primaryFormat, 32.0f, cachedPrimaryText, cachedPrimaryLayout, cachedPrimaryMetrics);
+        auto* curSL = getOrCreateLayout(secondary, secondaryFormat, 24.0f, cachedSecondaryText, cachedSecondaryLayout, cachedSecondaryMetrics);
+        drawLyricBlock(curPL, cachedPrimaryMetrics, curSL, cachedSecondaryMetrics, karaokePtr, state, textLeft, textAvailWidth, heightDip, 5.5f * (1.0f - t), t);
+
+        // Delicate breathing dots during instrumental interlude while playing
+        if (state.lyric.inInstrumentalGap && state.isPlaying && state.hasMedia) {
+            float baseX = widthDip - 26.0f;
+            float baseY = heightDip * 0.5f;
+            for (int i = 0; i < 3; ++i) {
+                float phase = static_cast<float>(std::sin(state.timeSec * 3.4 - i * 0.75)) * 0.5f + 0.5f;
+                float a = 0.25f + 0.55f * phase;
+                D2D1_COLOR_F dotColor = state.isSpotify
+                    ? rgba(0.11f, 0.78f, 0.38f, a)
+                    : (state.darkTheme ? rgba(1.0f, 1.0f, 1.0f, a) : rgba(0.12f, 0.14f, 0.18f, a));
+                if (auto* b = brush(dotColor)) {
+                    rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(baseX + i * 6.5f, baseY), 1.8f, 1.8f), b);
+                }
+            }
+        }
+
+        // Transient offset toast pill (top-right)
+        if (state.toastAlpha > 0.02f && !state.toastText.empty() && toastFormat) {
+            float bw = 58.0f;
+            float bh = 16.0f;
+            float bx = widthDip - bw - 6.0f;
+            float by = 4.0f;
+            D2D1_ROUNDED_RECT toastRect = D2D1::RoundedRect(D2D1::RectF(bx, by, bx + bw, by + bh), 5.0f, 5.0f);
+
+            if (auto* bg = brush(state.darkTheme ? rgba(0.10f, 0.11f, 0.15f, 0.86f * state.toastAlpha)
+                                                 : rgba(0.96f, 0.97f, 0.99f, 0.90f * state.toastAlpha))) {
+                rt->FillRoundedRectangle(toastRect, bg);
+            }
+            if (auto* fg = brush(state.darkTheme ? rgba(1.0f, 1.0f, 1.0f, 0.92f * state.toastAlpha)
+                                                 : rgba(0.10f, 0.11f, 0.15f, 0.92f * state.toastAlpha))) {
+                rt->DrawText(
+                    state.toastText.c_str(),
+                    static_cast<UINT32>(state.toastText.size()),
+                    toastFormat,
+                    D2D1::RectF(bx, by, bx + bw, by + bh),
+                    fg);
+            }
+        }
+
+        return SUCCEEDED(rt->EndDraw());
     }
 };
 
@@ -526,23 +650,21 @@ TaskbarRenderer::~TaskbarRenderer() {
 bool TaskbarRenderer::initialize() {
     if (impl_->d2dFactory) return true;
 
-    HRESULT hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &impl_->d2dFactory);
-    if (FAILED(hr)) return false;
+    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &impl_->d2dFactory))) return false;
+    if (FAILED(DWriteCreateFactory(
+            DWRITE_FACTORY_TYPE_SHARED,
+            __uuidof(IDWriteFactory),
+            reinterpret_cast<IUnknown**>(&impl_->dwriteFactory)))) {
+        return false;
+    }
+    if (FAILED(CoCreateInstance(
+            CLSID_WICImagingFactory,
+            nullptr,
+            CLSCTX_INPROC_SERVER,
+            IID_PPV_ARGS(&impl_->wicFactory)))) {
+        return false;
+    }
 
-    hr = DWriteCreateFactory(
-        DWRITE_FACTORY_TYPE_SHARED,
-        __uuidof(IDWriteFactory),
-        reinterpret_cast<IUnknown**>(&impl_->dwriteFactory));
-    if (FAILED(hr)) return false;
-
-    hr = CoCreateInstance(
-        CLSID_WICImagingFactory,
-        nullptr,
-        CLSCTX_INPROC_SERVER,
-        IID_PPV_ARGS(&impl_->wicFactory));
-    if (FAILED(hr)) return false;
-
-    // Primary lyric typography: Segoe UI Variable Text (Windows 11) SemiBold
     impl_->dwriteFactory->CreateTextFormat(
         L"Segoe UI Variable Text",
         nullptr,
@@ -557,7 +679,6 @@ bool TaskbarRenderer::initialize() {
         impl_->primaryFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
     }
 
-    // Secondary translation typography
     impl_->dwriteFactory->CreateTextFormat(
         L"Segoe UI Variable Text",
         nullptr,
@@ -572,7 +693,6 @@ bool TaskbarRenderer::initialize() {
         impl_->secondaryFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
     }
 
-    // Offset toast badge typography
     impl_->dwriteFactory->CreateTextFormat(
         L"Segoe UI Variable Text",
         nullptr,
@@ -592,8 +712,10 @@ bool TaskbarRenderer::initialize() {
 }
 
 void TaskbarRenderer::shutdown() {
+    impl_->releaseLayoutCache();
+    safeRelease(impl_->coverClipGeo);
     impl_->releaseRenderTarget();
-    safeRelease(impl_->albumWicBitmap);
+    safeRelease(impl_->albumWicSmall);
     safeRelease(impl_->toastFormat);
     safeRelease(impl_->secondaryFormat);
     safeRelease(impl_->primaryFormat);
@@ -612,7 +734,6 @@ bool TaskbarRenderer::resize(int pixelWidth, int pixelHeight, float dpi) {
     impl_->widthPx = pixelWidth;
     impl_->heightPx = pixelHeight;
     impl_->dpi = dpi;
-    impl_->pixelBuffer.resize(static_cast<size_t>(pixelWidth) * static_cast<size_t>(pixelHeight) * 4);
 
     HRESULT hr = impl_->wicFactory->CreateBitmap(
         static_cast<UINT>(pixelWidth),
@@ -634,7 +755,7 @@ bool TaskbarRenderer::resize(int pixelWidth, int pixelHeight, float dpi) {
     impl_->rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     impl_->rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
 
-    if (impl_->hasCustomCover && impl_->albumWicBitmap) {
+    if (impl_->hasCustomCover && impl_->albumWicSmall) {
         impl_->rebuildAlbumBitmap();
     }
     return true;
@@ -655,10 +776,20 @@ void TaskbarRenderer::setAlbumArtBytes(const std::vector<uint8_t>& imageBytes) {
 
     IWICBitmapFrameDecode* frame = nullptr;
     if (SUCCEEDED(decoder->GetFrame(0, &frame)) && frame) {
+        // High-quality Fant downscale to 96x96 max -> crisp on 32px covers, only 36 KB RAM!
+        constexpr UINT kTargetSz = 96;
+        IWICBitmapScaler* scaler = nullptr;
+        IWICBitmapSource* source = frame;
+        if (SUCCEEDED(impl_->wicFactory->CreateBitmapScaler(&scaler)) && scaler) {
+            if (SUCCEEDED(scaler->Initialize(frame, kTargetSz, kTargetSz, WICBitmapInterpolationModeFant))) {
+                source = scaler;
+            }
+        }
+
         IWICFormatConverter* conv = nullptr;
         if (SUCCEEDED(impl_->wicFactory->CreateFormatConverter(&conv)) && conv) {
             if (SUCCEEDED(conv->Initialize(
-                    frame,
+                    source,
                     GUID_WICPixelFormat32bppPBGRA,
                     WICBitmapDitherTypeNone,
                     nullptr,
@@ -667,7 +798,7 @@ void TaskbarRenderer::setAlbumArtBytes(const std::vector<uint8_t>& imageBytes) {
                 IWICBitmap* wicBmp = nullptr;
                 if (SUCCEEDED(impl_->wicFactory->CreateBitmapFromSource(
                         conv, WICBitmapCacheOnLoad, &wicBmp)) && wicBmp) {
-                    impl_->albumWicBitmap = wicBmp;
+                    impl_->albumWicSmall = wicBmp;
                     impl_->hasCustomCover = true;
                     impl_->extractAccentColor(wicBmp);
                     impl_->rebuildAlbumBitmap();
@@ -675,6 +806,7 @@ void TaskbarRenderer::setAlbumArtBytes(const std::vector<uint8_t>& imageBytes) {
             }
             conv->Release();
         }
+        safeRelease(scaler);
         frame->Release();
     }
     decoder->Release();
@@ -682,152 +814,28 @@ void TaskbarRenderer::setAlbumArtBytes(const std::vector<uint8_t>& imageBytes) {
 
 void TaskbarRenderer::clearAlbumArt() {
     safeRelease(impl_->albumBitmap);
-    safeRelease(impl_->albumWicBitmap);
+    safeRelease(impl_->albumWicSmall);
     impl_->hasCustomCover = false;
     impl_->accentColor = rgba(0.95f, 0.72f, 0.22f, 1.0f);
 }
 
-bool TaskbarRenderer::render(const RenderState& state) {
-    if (!impl_->rt || !impl_->wicTarget) return false;
-
-    const float scale = impl_->dpi / 96.0f;
-    const float widthDip = static_cast<float>(impl_->widthPx) / scale;
-    const float heightDip = static_cast<float>(impl_->heightPx) / scale;
-
-    impl_->rt->BeginDraw();
-    impl_->rt->Clear(D2D1::ColorF(0, 0, 0, 0));
-
-    // Subtle frosted pill on hover or when drag-reposition mode is unlocked
-    float pillAlpha = std::max(state.hoverAlpha, state.dragUnlocked ? 0.65f : 0.0f);
-    if (pillAlpha > 0.01f) {
-        D2D1_ROUNDED_RECT pill = D2D1::RoundedRect(
-            D2D1::RectF(1.0f, 3.0f, widthDip - 1.0f, heightDip - 3.0f), 8.0f, 8.0f);
-        ID2D1SolidColorBrush* fill = nullptr;
-        impl_->rt->CreateSolidColorBrush(
-            state.darkTheme ? rgba(1.0f, 1.0f, 1.0f, 0.075f * pillAlpha)
-                            : rgba(0.0f, 0.0f, 0.0f, 0.055f * pillAlpha),
-            &fill);
-        if (fill) {
-            impl_->rt->FillRoundedRectangle(pill, fill);
-            fill->Release();
-        }
-
-        ID2D1SolidColorBrush* stroke = nullptr;
-        impl_->rt->CreateSolidColorBrush(
-            state.dragUnlocked
-                ? rgba(0.38f, 0.72f, 1.0f, 0.55f)
-                : (state.darkTheme ? rgba(1.0f, 1.0f, 1.0f, 0.11f * pillAlpha)
-                                   : rgba(0.0f, 0.0f, 0.0f, 0.09f * pillAlpha)),
-            &stroke);
-        if (stroke) {
-            impl_->rt->DrawRoundedRectangle(pill, stroke, 1.0f);
-            stroke->Release();
-        }
-    }
-
-    // Album cover geometry
-    float textLeft = 10.0f;
-    if (state.showAlbumCover) {
-        impl_->coverSize = std::clamp(heightDip - 14.0f, 24.0f, 34.0f);
-        impl_->coverX = 7.0f;
-        impl_->coverY = (heightDip - impl_->coverSize) * 0.5f;
-        impl_->drawCover(state, impl_->coverX, impl_->coverY, impl_->coverSize);
-        textLeft = impl_->coverX + impl_->coverSize + 10.0f;
-    }
-
-    float textAvailWidth = std::max(40.0f, widthDip - textLeft - 10.0f);
-
-    // Determine primary & secondary display lines
-    std::wstring primary = state.lyric.text;
-    std::wstring secondary = state.lyric.translation;
-    const lyrics::ActiveLyricState* karaokePtr = &state.lyric;
-
-    if (primary.empty()) {
-        karaokePtr = nullptr;
-        if (state.hasMedia && !state.trackTitle.empty()) {
-            primary = state.trackTitle;
-            secondary = state.trackArtist;
-        } else {
-            primary = L"LyricBar";
-            secondary = L"等待媒体播放 · 右键打开菜单";
-        }
-    }
-
-    // Smooth vertical crossfade when switching lines
-    float t = easeOutCubic(state.lineTransition);
-    if (t < 0.99f && !state.prevText.empty() && state.prevText != primary) {
-        impl_->drawLyricBlock(
-            state.prevText,
-            state.prevTranslation,
-            nullptr,
-            state,
-            textLeft,
-            textAvailWidth,
-            heightDip,
-            -5.5f * t,
-            1.0f - t);
-    }
-
-    impl_->drawLyricBlock(
-        primary,
-        secondary,
-        karaokePtr,
-        state,
-        textLeft,
-        textAvailWidth,
-        heightDip,
-        5.5f * (1.0f - t),
-        t);
-
-    // Transient offset toast pill (top-right)
-    if (state.toastAlpha > 0.02f && !state.toastText.empty() && impl_->toastFormat) {
-        float bw = 58.0f;
-        float bh = 16.0f;
-        float bx = widthDip - bw - 6.0f;
-        float by = 4.0f;
-        D2D1_ROUNDED_RECT toastRect = D2D1::RoundedRect(D2D1::RectF(bx, by, bx + bw, by + bh), 5.0f, 5.0f);
-
-        ID2D1SolidColorBrush* bg = nullptr;
-        impl_->rt->CreateSolidColorBrush(
-            state.darkTheme ? rgba(0.10f, 0.11f, 0.15f, 0.86f * state.toastAlpha)
-                            : rgba(0.96f, 0.97f, 0.99f, 0.90f * state.toastAlpha),
-            &bg);
-        if (bg) {
-            impl_->rt->FillRoundedRectangle(toastRect, bg);
-            bg->Release();
-        }
-        ID2D1SolidColorBrush* fg = nullptr;
-        impl_->rt->CreateSolidColorBrush(
-            state.darkTheme ? rgba(1.0f, 1.0f, 1.0f, 0.92f * state.toastAlpha)
-                            : rgba(0.10f, 0.11f, 0.15f, 0.92f * state.toastAlpha),
-            &fg);
-        if (fg) {
-            impl_->rt->DrawText(
-                state.toastText.c_str(),
-                static_cast<UINT32>(state.toastText.size()),
-                impl_->toastFormat,
-                D2D1::RectF(bx, by, bx + bw, by + bh),
-                fg);
-            fg->Release();
-        }
-    }
-
-    HRESULT hr = impl_->rt->EndDraw();
-    if (FAILED(hr)) return false;
-
-    // Copy premultiplied BGRA pixels out of WIC bitmap
+bool TaskbarRenderer::renderToBuffer(const RenderState& state, uint8_t* dstPixels, size_t dstBufferBytes) {
+    if (!dstPixels || !impl_->drawScene(state)) return false;
     WICRect copyRect{0, 0, impl_->widthPx, impl_->heightPx};
     UINT stride = static_cast<UINT>(impl_->widthPx * 4);
-    hr = impl_->wicTarget->CopyPixels(
-        &copyRect,
-        stride,
-        static_cast<UINT>(impl_->pixelBuffer.size()),
-        impl_->pixelBuffer.data());
-    return SUCCEEDED(hr);
+    return SUCCEEDED(impl_->wicTarget->CopyPixels(&copyRect, stride, static_cast<UINT>(dstBufferBytes), dstPixels));
+}
+
+bool TaskbarRenderer::render(const RenderState& state) {
+    size_t needed = static_cast<size_t>(impl_->widthPx) * static_cast<size_t>(impl_->heightPx) * 4;
+    if (impl_->previewPixelBuffer.size() != needed) {
+        impl_->previewPixelBuffer.resize(needed);
+    }
+    return renderToBuffer(state, impl_->previewPixelBuffer.data(), impl_->previewPixelBuffer.size());
 }
 
 const uint8_t* TaskbarRenderer::pixels() const {
-    return impl_->pixelBuffer.empty() ? nullptr : impl_->pixelBuffer.data();
+    return impl_->previewPixelBuffer.empty() ? nullptr : impl_->previewPixelBuffer.data();
 }
 
 int TaskbarRenderer::pixelWidth() const { return impl_->widthPx; }
@@ -841,11 +849,10 @@ bool TaskbarRenderer::hitTestCover(float xDip, float yDip, bool showAlbumCover) 
 }
 
 bool TaskbarRenderer::saveToPng(const std::wstring& path, bool compositePreviewBackdrop, bool darkTheme) const {
-    if (!impl_->wicFactory || impl_->pixelBuffer.empty()) return false;
+    if (!impl_->wicFactory || impl_->previewPixelBuffer.empty()) return false;
 
-    std::vector<uint8_t> outBuf = impl_->pixelBuffer;
+    std::vector<uint8_t> outBuf = impl_->previewPixelBuffer;
     if (compositePreviewBackdrop) {
-        // Windows 11 dark/light taskbar backdrop RGB
         const uint8_t bgB = darkTheme ? 38 : 238;
         const uint8_t bgG = darkTheme ? 29 : 241;
         const uint8_t bgR = darkTheme ? 28 : 246;

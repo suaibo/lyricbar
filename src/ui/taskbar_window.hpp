@@ -41,7 +41,11 @@ public:
     // Synchronizes window rect, DPI, theme, and visibility with the Windows taskbar
     void syncWithTaskbar(const util::AppConfig& cfg, bool forceHide = false);
 
-    // Uploads rendered 32-bit premultiplied BGRA pixels to the layered window
+    // Zero-copy presentation: acquires DIB buffer pointer and commits via UpdateLayeredWindow
+    uint8_t* acquireBackBuffer(int widthPx, int heightPx, size_t& outByteSize);
+    void commitBackBuffer();
+
+    // Legacy upload helper
     void present(const uint8_t* pixels, int widthPx, int heightPx);
 
     // Query current pixel dimensions

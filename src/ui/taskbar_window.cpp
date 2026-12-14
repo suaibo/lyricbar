@@ -234,15 +234,20 @@ void TaskbarWindow::syncWithTaskbar(const util::AppConfig& cfg, bool forceHide) 
         SWP_NOACTIVATE | SWP_NOSENDCHANGING);
 }
 
-void TaskbarWindow::present(const uint8_t* pixels, int widthPx, int heightPx) {
-    if (!hwnd_ || !visible_ || !pixels || widthPx <= 0 || heightPx <= 0) return;
+uint8_t* TaskbarWindow::acquireBackBuffer(int widthPx, int heightPx, size_t& outByteSize) {
+    outByteSize = 0;
+    if (!hwnd_ || !visible_ || widthPx <= 0 || heightPx <= 0) return nullptr;
     ensureDib(widthPx, heightPx);
-    if (!dibBits_ || !memDc_) return;
+    if (!dibBits_ || !memDc_) return nullptr;
+    outByteSize = static_cast<size_t>(widthPx) * static_cast<size_t>(heightPx) * 4;
+    return static_cast<uint8_t*>(dibBits_);
+}
 
-    std::memcpy(dibBits_, pixels, static_cast<size_t>(widthPx) * static_cast<size_t>(heightPx) * 4);
+void TaskbarWindow::commitBackBuffer() {
+    if (!hwnd_ || !visible_ || !memDc_ || dibW_ <= 0 || dibH_ <= 0) return;
 
     POINT ptDst{xPx_, yPx_};
-    SIZE sizeWnd{widthPx, heightPx};
+    SIZE sizeWnd{dibW_, dibH_};
     POINT ptSrc{0, 0};
     BLENDFUNCTION blend{};
     blend.BlendOp = AC_SRC_OVER;
@@ -251,6 +256,14 @@ void TaskbarWindow::present(const uint8_t* pixels, int widthPx, int heightPx) {
     blend.AlphaFormat = AC_SRC_ALPHA;
 
     UpdateLayeredWindow(hwnd_, nullptr, &ptDst, &sizeWnd, memDc_, &ptSrc, 0, &blend, ULW_ALPHA);
+}
+
+void TaskbarWindow::present(const uint8_t* pixels, int widthPx, int heightPx) {
+    size_t bytes = 0;
+    uint8_t* dst = acquireBackBuffer(widthPx, heightPx, bytes);
+    if (!dst || !pixels) return;
+    std::memcpy(dst, pixels, bytes);
+    commitBackBuffer();
 }
 
 LRESULT CALLBACK TaskbarWindow::wndProcStatic(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
