@@ -12,11 +12,16 @@
 
 ## 特性 · Features
 
-- **极简原生架构 (Ultra-Lightweight Native)**：纯 C++20 + Win32 + Direct2D / DirectWrite / WIC，无需 Electron / .NET / WebView2，单文件运行。
+- **极简原生架构与极低占用 (Ultra-Lightweight Native)**：纯 C++20 + Win32 + Direct2D / DirectWrite / WIC，单文件 **1.53 MB**；实测待机 **8.4 MB 私有内存 / 0.00% CPU**，逐字卡拉 OK 动画播放时仅 **10.8 MB 私有内存 / ~0.13% CPU**。
 - **逐字卡拉 OK 柔光扫字 (Pixel-Accurate Karaoke Sweep)**：基于 DirectWrite `HitTestTextPosition` 精确计算每个音节/词组的像素位置，配合羽化线性渐变实现顺滑的逐字高亮。
 - **双语歌词与自动排版 (Bilingual Layout)**：支持原文 + 译文双行显示；无译文或关闭译文时自动单行垂直居中；超长歌词自动平滑横向滚动并带边缘羽化遮罩。
 - **专辑封面与氛围微光 (Album Art + Ambient Glow)**：自动提取封面主色调渲染柔和背光，圆角抗锯齿裁切 + 1px 玻璃高光描边；悬停封面即可一键播放/暂停。
-- **通用媒体接入 (Universal SMTC)**：通过原生 Windows SMTC（WinRT COM ABI）自动适配 Spotify、Apple Music、网易云音乐、QQ 音乐、酷狗、Foobar2000、YesPlayMusic、Chrome/Edge 网页播放等所有现代播放器。
+- **Spotify 优先自动连接 (Spotify-First Auto-Connect)**：
+  - **免登录开箱即用**：自动遍历 Windows SMTC 所有会话，优先锁定 `Spotify.exe` / Microsoft Store 版 Spotify（不被浏览器标签抢占），内置 Spotify 桌面窗口标题回退与本地高精度混合时钟（解决 Spotify 桌面端 SMTC 不报进度的经典痛点）。
+  - **可选 `sp_dc` 精准同步（类 Lyricify 4）**：在右键菜单「Spotify 连接 → 从剪贴板导入 `sp_dc`」粘贴 `open.spotify.com` 的 `sp_dc` Cookie 后，自动通过 TOTP 换取 Web Player Token，支持毫秒级进度同步（拖动进度条 / 手机端 Spotify Connect 切歌实时同步）及 Spotify 官方歌词回退。
+- **极致性能调优 (Low CPU & Low Memory)**：
+  - 自适应帧率调度（过渡动画 60fps → 逐字扫字 30fps → 静态逐行/暂停 4Hz → 待机 2Hz）+ 视觉指纹脏帧跳过（画面未变化时零渲染）
+  - DirectWrite 文本布局缓存 + Direct2D 画刷复用 + 专辑封面 WIC Fant 降采样至 96×96（36 KB）+ 零拷贝直绘 DIB + 工作集内存自动回收
 - **多源歌词聚合与本地缓存 (Multi-Source Lyrics + Cache)**：参考 `Lyricify-Lyrics-Helper` 思路，免登录自动依次匹配 **网易云音乐（支持 YRC 逐字 + 翻译）→ QQ 音乐（LRC + 翻译）→ LRCLIB**，并缓存至 `%LOCALAPPDATA%\LyricBar\cache\`。
 - **贴合 Windows 11 任务栏 (Native Taskbar Integration)**：
   - 自动跟随系统深色 / 浅色任务栏主题与 Per-Monitor V2 DPI 缩放
