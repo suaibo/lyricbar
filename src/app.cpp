@@ -1,5 +1,7 @@
 #include "app.hpp"
 
+#include <objbase.h>
+
 #include "lyrics/parser.hpp"
 #include "providers/lyrics_fetcher.hpp"
 #include "util/text.hpp"

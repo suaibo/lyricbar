@@ -208,7 +208,9 @@ void TaskbarWindow::syncWithTaskbar(const util::AppConfig& cfg, bool forceHide) 
             // Left dock: sits gracefully on the left side of the Windows 11 centered taskbar
             targetX = tbRect.left + static_cast<int>(10 * scale);
         }
-        targetX = std::clamp(targetX, tbRect.left, std::max(tbRect.left, tbRect.right - targetW));
+        int minX = static_cast<int>(tbRect.left);
+        int maxX = std::max(minX, static_cast<int>(tbRect.right) - targetW);
+        targetX = std::clamp(targetX, minX, maxX);
         xPx_ = targetX;
     }
 

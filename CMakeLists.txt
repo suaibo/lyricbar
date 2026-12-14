@@ -8,6 +8,9 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 if(MINGW)
     add_compile_options(-Wall -Wextra -Wno-unused-parameter -finput-charset=UTF-8 -fexec-charset=UTF-8)
     add_link_options(-static-libgcc -static-libstdc++ -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic)
+    if(CMAKE_BUILD_TYPE STREQUAL "Release")
+        add_link_options(-s)
+    endif()
 endif()
 
 add_compile_definitions(
@@ -48,6 +51,10 @@ add_executable(LyricBar WIN32
     src/ui/tray_icon.cpp
     src/resource.rc
 )
+
+if(MINGW)
+    target_link_options(LyricBar PRIVATE -municode)
+endif()
 
 target_link_libraries(LyricBar PRIVATE
     lyricbar_core
